@@ -13,6 +13,7 @@ var axios = require('axios');
 var sqlite3 = require('sqlite3');
 var path = require('path');
 var fs = require('fs');
+var crypto = require('crypto');
 var net = require('net');
 var webPushNotifications = require('../lib/webPush');
 var approvalMailer = require('../lib/accountApprovalMailer');
@@ -22,6 +23,7 @@ var aisStream = require('../lib/aisStream');
 var emergencyAircraft = require('../lib/emergencyAircraft');
 var hexAircraftLookup = require('../lib/hexAircraftLookup');
 var capcodeSuggestions = require('../lib/capcodeSuggestions');
+var thinLineLoginHelper = require('../lib/thinlineLoginHelper');
 
 function returningId(result) {
   var first = Array.isArray(result) ? result[0] : result;
@@ -535,7 +537,7 @@ router.route('/messages')
         }
       });
   })
-  .post(authHelper.isAdmin, function (req, res, next) {
+  .post(authHelper.isIngest, function (req, res, next) {
     nconf.load();
     if (req.body.address && req.body.message) {
       var dbtype = nconf.get('database:type');
@@ -659,10 +661,10 @@ router.route('/messages')
                 // TODO: test this doesn't break other DBs - there's a lot of quote changes here
                 .modify(function (queryBuilder) {
                   if (dbtype == 'oracledb') {
-                    queryBuilder.whereRaw(`'${address}' LIKE "address"`)
+                    queryBuilder.whereRaw('? LIKE "address"', [address])
                     queryBuilder.orderByRaw(`REPLACE("address", '_', '%') DESC`);
                   } else {
-                    queryBuilder.whereRaw(`"${address}" LIKE address`)
+                    queryBuilder.whereRaw('? LIKE address', [address])
                     queryBuilder.orderByRaw(`REPLACE(address, '_', '%') DESC`)
                   }
                 })
@@ -1827,6 +1829,11 @@ router.post('/user/:id/deny', authHelper.isAdmin, function (req, res) {
       res.status(500).send({ status: 'error', error: 'Unable to deny user' });
     });
 });
+
+// Keep these ahead of /user/:id, which otherwise treats "me" and "servers"
+// as administrative user IDs.
+router.get('/user/servers', thinLineServers);
+router.get('/user/me', thinLineProfile);
 
 router.route('/user/:id')
   .get(authHelper.isAdmin, function (req, res, next) {
@@ -3111,6 +3118,88 @@ router.route('/central-west/adsb-lol-aircraft')
   });
 
 // Read-only radio history; Rdio SQLite and ThinLine bridge are separate sources.
+// ThinLine Central Management compatibility endpoints. Only a short-lived CWA
+// handoff token can use these; no CWA cookie or API key is accepted here.
+function thinLineHandoffUser(req, res, stage) {
+  var radio = integrationConfig('radio', {});
+  if (radio.thinLineLoginHelperEnabled !== true || radio.sourceMode !== 'thinline') {
+    res.sendStatus(404);
+    return Promise.resolve(null);
+  }
+  var match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.get('authorization') || '');
+  var id = match && thinLineLoginHelper.broker.resolve(match[1], stage);
+  if (!id) {
+    res.status(401).json({error: 'Handoff expired or already used'});
+    return Promise.resolve(null);
+  }
+  return db('users').where({id: id}).first().then(function(user) {
+    if (!user || user.status !== 'active' || user.approvalpending || !permissions.has(user, 'viewRadio')) {
+      res.sendStatus(403);
+      return null;
+    }
+    return {user: user, radio: radio};
+  });
+}
+
+function thinLineServers(req, res, next) {
+  thinLineHandoffUser(req, res, 'servers').then(function(context) {
+    if (!context) return;
+    var radio = context.radio;
+    var bridge = String(radio.remoteUrl || '').replace(/\/$/, '');
+    if (!radio.thinLineLinkToken || !/^https?:\/\//i.test(bridge)) return res.sendStatus(503);
+    return axios.post(bridge + '/users/pin', {email: context.user.email}, {
+      timeout: 5000, headers: {Authorization: 'Bearer ' + radio.thinLineLinkToken}
+    }).then(function(response) {
+      var pin = response.data && response.data.pin;
+      if (!pin) return res.status(503).json({error: 'ThinLine account lookup failed'});
+      res.set('Cache-Control', 'no-store');
+      return res.json({servers: [{id: Number(radio.thinLineServerId) || 1,
+        name: 'Central West Alerts Radio', url: radio.thinLinePublicUrl, pin: pin}]});
+    }).catch(function(error) {
+      if (error.response && error.response.status === 404) {
+        res.set('Cache-Control', 'no-store');
+        return res.json({servers: [{id: Number(radio.thinLineServerId) || 1,
+          name: 'Central West Alerts Radio', url: radio.thinLinePublicUrl, pin: 'pending'}]});
+      }
+      logger.main.warn('ThinLine account lookup failed: ' + (error.response && error.response.status || error.code || 'unknown'));
+      res.sendStatus(503);
+    });
+  }).catch(next);
+}
+
+function thinLineProfile(req, res, next) {
+  thinLineHandoffUser(req, res, 'profile').then(function(context) {
+    if (!context) return;
+    res.set('Cache-Control', 'no-store');
+    res.json({email: context.user.email, first_name: context.user.givenname || '', last_name: context.user.surname || ''});
+  }).catch(next);
+}
+
+var thinLineRadioSessions = new Map();
+function thinLineRadioSession(req, radio) {
+  return db('users').where({id: req.user.id}).first().then(function(user) {
+    if (!user || user.status !== 'active' || user.approvalpending || !permissions.has(user, 'viewRadio')) {
+      var denied = new Error('Radio access denied'); denied.status = 403; throw denied;
+    }
+    var existing = thinLineRadioSessions.get(user.id);
+    if (existing && existing.expiresAt > Date.now()) return existing.promise;
+    var base = String(radio.thinLineApiUrl || radio.thinLinePublicUrl || '').replace(/\/$/, '');
+    if (!/^https?:\/\//i.test(base)) throw new Error('ThinLine API URL is not configured');
+    var token = thinLineLoginHelper.broker.issue(user);
+    var promise = axios.post(base + '/api/cm-auth/session', {token: token}, {timeout: 10000})
+      .then(function(response) {
+        var pin = response.data && response.data.pin;
+        if (typeof pin !== 'string' || !pin) throw new Error('ThinLine did not return a listener session');
+        return {base: base, pin: pin};
+      });
+    thinLineRadioSessions.set(user.id, {promise: promise, expiresAt: Date.now() + 60000});
+    return promise.catch(function(error) {
+      thinLineRadioSessions.delete(user.id);
+      throw error;
+    });
+  });
+}
+
 // These routes require
 // an authenticated browser session; PageMon API keys cannot retrieve radio
 // metadata or audio.
@@ -3119,6 +3208,18 @@ router.route('/central-west/radio-talkgroups')
     var radioConfig = integrationConfig('radio', { enabled: true, sourceMode: 'local' });
     if (radioConfig.enabled === false || radioConfig.sourceMode !== 'thinline') {
       return res.status(200).json({ talkgroups: [] });
+    }
+    if (radioConfig.thinLineLoginHelperEnabled === true) {
+      return thinLineRadioSession(req, radioConfig).then(function(session) {
+        return axios.get(session.base + '/api/cwa/radio-talkgroups', {
+          timeout: 10000, headers: {Authorization: 'Bearer ' + session.pin}
+        });
+      }).then(function(response) {
+        res.set('Cache-Control', 'private, no-store');
+        res.json(response.data);
+      }).catch(function(error) {
+        res.status(error.status || 503).json({error: 'Radio talkgroups are temporarily unavailable.'});
+      });
     }
     var remoteBase = String(radioConfig.remoteUrl || '').replace(/\/$/, '');
     if (!/^https?:\/\//i.test(remoteBase) || !radioConfig.remoteToken) {
@@ -3140,6 +3241,28 @@ router.route('/central-west/radio-calls')
     if (radioConfig.enabled === false) return res.status(200).json({ disabled: true, calls: [], fetchedAt: Math.floor(Date.now() / 1000) });
     var maximumCalls = Math.min(Math.max(parseInt(radioConfig.maximumCalls, 10) || 50, 1), 100);
     var limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 25, 1), maximumCalls);
+    if (radioConfig.sourceMode === 'thinline' && radioConfig.thinLineLoginHelperEnabled === true) {
+      return thinLineRadioSession(req, radioConfig).then(function(session) {
+        return axios.get(session.base + '/api/cwa/radio-calls', {
+          params: {limit: limit, live: req.query.live === '1' ? '1' : '0'}, timeout: 15000,
+          headers: {Authorization: 'Bearer ' + session.pin,
+            'X-CWA-Device': crypto.createHash('sha256').update(String(req.sessionID || req.user.id)).digest('hex')}
+        });
+      }).then(function(response) {
+        var rows = Array.isArray(response.data.calls) ? response.data.calls : [];
+        rows.forEach(function(row) {
+          var agency = radioAgency(row.groupLabel, row.tagLabel);
+          row.timestamp = Math.floor(Date.parse(row.dateTime) / 1000) || null;
+          row.agencyName = agency.name; row.agencyCode = agency.code;
+          delete row.dateTime; delete row.groupLabel; delete row.tagLabel;
+          row.audioUrl = '/api/central-west/radio-calls/' + row.id + '/audio';
+        });
+        res.set('Cache-Control', 'private, no-store');
+        res.json({calls: rows, source: 'thinline', fetchedAt: Number(response.data.fetchedAt) || Math.floor(Date.now()/1000)});
+      }).catch(function(error) {
+        res.status(error.status || 503).json({error: 'Radio history is temporarily unavailable.'});
+      });
+    }
     if (radioConfig.sourceMode === 'remote' || radioConfig.sourceMode === 'thinline') {
       var remoteBase = String(radioConfig.remoteUrl || '').replace(/\/$/, '');
       if (!/^https?:\/\//i.test(remoteBase) || !radioConfig.remoteToken) return res.status(200).json({ calls: [], available: false, fetchedAt: Math.floor(Date.now() / 1000) });
@@ -3210,6 +3333,22 @@ router.route('/central-west/radio-calls/:id/audio')
     if (radioConfig.enabled === false) return res.status(404).json({ error: 'Radio integration is disabled.' });
     var id = parseInt(req.params.id, 10);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid radio call ID.' });
+    if (radioConfig.sourceMode === 'thinline' && radioConfig.thinLineLoginHelperEnabled === true) {
+      return thinLineRadioSession(req, radioConfig).then(function(session) {
+        return axios.get(session.base + '/api/calls/' + id + '/audio', {
+          timeout: 15000, responseType: 'arraybuffer',
+          headers: {Authorization: 'Bearer ' + session.pin},
+          validateStatus: function(status) { return status === 200 || status === 404; }
+        });
+      }).then(function(response) {
+        if (response.status === 404) return res.sendStatus(404);
+        res.set('Content-Type', response.headers['content-type'] || 'audio/mpeg');
+        res.set('Cache-Control', 'private, no-store');
+        res.status(200).end(Buffer.from(response.data));
+      }).catch(function(error) {
+        res.status(error.status || 503).json({error: 'Radio audio is temporarily unavailable.'});
+      });
+    }
     if (radioConfig.sourceMode === 'remote' || radioConfig.sourceMode === 'thinline') {
       var remoteBase = String(radioConfig.remoteUrl || '').replace(/\/$/, '');
       if (!/^https?:\/\//i.test(remoteBase) || !radioConfig.remoteToken) return res.status(404).json({error:'Remote radio integration is not configured.'});

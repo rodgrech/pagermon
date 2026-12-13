@@ -783,6 +783,7 @@
             </div>
             <div class="panel panel-default">
               <div class="panel-heading"><strong><i class="fa fa-key"></i> API keys</strong></div>
+              <div class="alert alert-warning">Keys can ingest pager messages by default. Grant full administrator API access only to a trusted maintenance integration; decoder keys should leave it off.</div>
               <div class="panel-body">
             <div class="form-group">
               <div class="col-sm-11 col-sm-offset-1">
@@ -792,6 +793,7 @@
                     <th width="1%"></th>
                     <th width="25%">Name</th>
                     <th width="99%">Key</th>
+                    <th ng-if="canManageSystem">Admin API</th>
                     <th width="1%"></th>
                   </tr>
                 </thead>
@@ -806,6 +808,7 @@
                     <td ng-if="key.key == ''">
                       <button class="btn btn-default" ng-click="generateKey($index)" type="button">Generate</button>
                     </td>
+                    <td ng-if="canManageSystem"><label><input type="checkbox" ng-model="key.adminAccess"> Full administrator API access</label></td>
                   </tr>
                   <tr>
                     <td style="text-align: left;">

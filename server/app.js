@@ -259,10 +259,15 @@ app.use(bodyParser.urlencoded({
 app.use(cookieParser());
 
 var sessSet = {
-    cookie: { maxAge: 7 * 24 * 60 * 60 * 1000 }, // 1 week
+    cookie: {
+        maxAge: 7 * 24 * 60 * 60 * 1000, // 1 week
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: 'auto'
+    },
     store: new SQLiteStore,
-    saveUninitialized: true,
-    resave: 'true',
+    saveUninitialized: false,
+    resave: false,
     secret: secret
 }
 

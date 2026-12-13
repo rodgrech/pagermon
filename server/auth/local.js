@@ -41,13 +41,13 @@ passport.use(
         'login-api',
         new LocalAPIKeyStrategy(function(apikey, done) {
                 nconf.load();
-                const auth = nconf.get('auth');
-                const key = auth.keys.find(x => x.key === apikey);
+                const auth = nconf.get('auth') || {};
+                const key = (auth.keys || []).find(x => x.key === apikey);
                 // var key = auth.keys.find({ key: apikey });
                 if (key) {
                         // do a bcrypt compare
                         if (apikey == key.key) {
-                                return done(null, key.name);
+                                return done(null, { name: key.name, adminAccess: key.adminAccess === true });
                         }
                         return done(null, false);
                 }

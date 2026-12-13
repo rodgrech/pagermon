@@ -1020,7 +1020,8 @@
         if (!$scope.integrationFeatures.radio || $scope.radioLoading) return;
         $scope.radioLoading = true;
         $scope.radioError = '';
-        Api.RadioCalls.get({limit: 50}).$promise.then(function (data) {
+        var playingAudio = radioAudio();
+        Api.RadioCalls.get({limit: 50, live: ($scope.radioLive || (playingAudio && !playingAudio.paused && playingAudio.src)) ? 1 : 0}).$promise.then(function (data) {
           var previousId = $scope.radioCalls.length ? $scope.radioCalls[0].id : null;
           $scope.radioCalls = data.calls || [];
           $scope.radioSourceLabel = data.source === 'thinline' ? 'ThinLine Radio' : 'Rdio Scanner';

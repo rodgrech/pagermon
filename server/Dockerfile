@@ -1,4 +1,4 @@
-FROM node:20-bookworm-slim
+FROM node:24.24.0-bookworm-slim
 
 ENV APP_NAME=PagerMon \
     NODE_ENV=production

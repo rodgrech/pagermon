@@ -115,6 +115,11 @@
       "databasePath": "/home/rodgrech/Applications/rdio-scanner.db",
       "remoteUrl": "",
       "remoteToken": "",
+      "thinLineLoginHelperEnabled": false,
+      "thinLinePilotUsername": "",
+      "thinLinePublicUrl": "",
+      "thinLineServerId": 1,
+      "thinLineLinkToken": "",
       "maximumCalls": 50
     },
     "piaware": {

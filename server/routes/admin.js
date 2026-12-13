@@ -100,6 +100,17 @@ router.route('/settingsData')
                 req.body.notifications.systemMessages = {enabled: req.body.notifications.systemMessages && req.body.notifications.systemMessages.enabled === true};
             }
 
+            // Only a System Admin can grant an API key administrator access.
+            req.body.auth = req.body.auth || {};
+            var existingKeys = (currentConfig.auth && currentConfig.auth.keys) || [];
+            req.body.auth.keys = (Array.isArray(req.body.auth.keys) ? req.body.auth.keys : []).map(function (key) {
+                var existing = existingKeys.find(function (item) { return item.key === key.key; });
+                key.adminAccess = req.user && req.user.role === 'system_admin'
+                    ? key.adminAccess === true
+                    : !!(existing && existing.adminAccess === true);
+                return key;
+            });
+
             var pwaIconChanged = currentPwaIconTheme !== requestedPwaIconTheme;
             if (pwaIconChanged) req.body.global.pwaIconVersion = Date.now();
 

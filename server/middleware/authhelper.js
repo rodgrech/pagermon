@@ -13,7 +13,7 @@ function isLoggedIn (req, res, next) {
                 // if user is authenticated in the session, carry on
                 return next();
             } else {
-                //perform api authentication - all api keys are assumed to be admin 
+                // API keys may authenticate non-administrative API requests.
                 return passport.authenticate('login-api', { session: false, failWithError: true })(req, res, next),
                     function (next) {
                         next();
@@ -32,7 +32,7 @@ function isLoggedInMessages (req, res, next) {
                 // if user is authenticated in the session, carry on
                 return next();
             } else {
-                //perform api authentication - all api keys are assumed to be admin 
+                // API keys may authenticate message reads when secure mode is on.
                 return passport.authenticate('login-api', { session: false, failWithError: true })(req, res, next),
                     function (next) {
                         next();
@@ -56,6 +56,20 @@ function isAdminGUI (req, res, next) {
     }
 }
 
+function isIngest(req, res, next) {
+    if (req.isAuthenticated()) {
+      if (permissions.adminAccess(req.user)) return next();
+      return res.status(403).json({error: 'You do not have permission for this action'});
+    }
+    const passport = require('../auth/local');
+    return passport.authenticate('login-api', {session: false}, function (err, key) {
+      if (err) return next(err);
+      if (!key) return res.status(401).json({error: 'Authentication failed.'});
+      req.user = {role: 'api', apiKeyName: key.name};
+      return next();
+    })(req, res, next);
+}
+
 function isAdmin (req, res, next) {
     if (req.isAuthenticated() && req.user.role !== 'admin' && req.user.role !== 'system_admin') {
       var permission = 'manageSettings';
@@ -75,14 +89,14 @@ function isAdmin (req, res, next) {
       //if the user is authenticated and the user's role is admin carry on
       return next();
     } else {
-        //if apikey in header perform api authentication - all api keys are assumed to be admin 
-      return passport.authenticate('login-api', { session: false, failWithError: true })(req, res, next),
-        function (next) {
-          next();
-        },
-        function (res) {
-          return res.status(401).json({ error: 'Authentication failed.' });
-        }
+      // Decoder keys must not inherit administrator privileges implicitly.
+      return passport.authenticate('login-api', { session: false }, function (err, key) {
+        if (err) return next(err);
+        if (!key) return res.status(401).json({ error: 'Authentication failed.' });
+        if (key.adminAccess !== true) return res.status(403).json({ error: 'This API key cannot administer the service.' });
+        req.user = { role: 'api', apiKeyName: key.name };
+        return next();
+      })(req, res, next);
     } 
   }
 
@@ -94,6 +108,7 @@ module.exports = {
     isLoggedIn,
     isLoggedInMessages,
     isAdmin,
+    isIngest,
     isAdminGUI,
     comparePass
 }

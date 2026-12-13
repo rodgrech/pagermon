@@ -21,6 +21,8 @@ const twoFactor = require('../lib/twoFactor');
 const approvalMailer = require('../lib/accountApprovalMailer');
 const passwordResetMailer = require('../lib/passwordResetMailer');
 const webPush = require('../lib/webPush');
+const permissions = require('../lib/permissions');
+const thinLineLoginHelper = require('../lib/thinlineLoginHelper');
 const QRCode = require('qrcode');
 
 const lockoutCallback = function(req, res) {
@@ -95,6 +97,27 @@ function loginComplete(req, res, user, remember) {
 }
 
 // End Bruteforce
+
+// Opt-in handoff to ThinLine. This does not change either site's login route.
+router.get('/thinline/start', function(req, res, next) {
+        if (!req.isAuthenticated()) return res.redirect('/auth/login');
+        nconf.load();
+        const radio = nconf.get('integrations:radio') || {};
+        if (radio.thinLineLoginHelperEnabled !== true) return res.sendStatus(404);
+        let target;
+        try {
+                target = new URL(String(radio.thinLinePublicUrl || ''));
+                if (target.protocol !== 'https:' || target.username || target.password || target.search || target.hash) throw new Error('Invalid ThinLine URL');
+        } catch (ignore) { return res.sendStatus(503); }
+        return db('users').where({id: req.user.id}).first().then(function(user) {
+                if (!user || user.status !== 'active' || user.approvalpending || !permissions.has(user, 'viewRadio')) return res.sendStatus(403);
+                const token = thinLineLoginHelper.broker.issue(user);
+                target.searchParams.set('cm_token', token);
+                res.set('Cache-Control', 'no-store');
+                res.set('Referrer-Policy', 'no-referrer');
+                return res.redirect(302, target.toString());
+        }).catch(next);
+});
 
 router.route('/login')
         .get(function(req, res) {

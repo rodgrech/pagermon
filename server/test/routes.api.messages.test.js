@@ -40,6 +40,21 @@ afterEach(() => {
 });
 
 describe('POST /api/messages', () => {
+        it('accepts a capcode containing SQL metacharacters without changing the query', done => {
+                const address = '000000" OR 1=1 --';
+                chai.request(server)
+                        .post('/api/messages')
+                        .set({ apikey: 'reallylongkeythatneedstobechanged' })
+                        .send({ address, message: 'SQL binding regression test', datetime, source: 'CI-Test' })
+                        .end((err, res) => {
+                                should.not.exist(err);
+                                res.status.should.eql(200);
+                                db('messages').where({ address }).first().then(row => {
+                                        should.exist(row);
+                                        done();
+                                }).catch(done);
+                        });
+        });
         it('should POST new message', done => {
                 chai.request(server)
                         .post('/api/messages')
