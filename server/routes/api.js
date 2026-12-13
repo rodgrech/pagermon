@@ -1022,6 +1022,10 @@ router.route('/messageSearch')
     if (typeof req.query.alias !== 'undefined') {
       alias = req.query.alias;
     } else { alias = ''; }
+    // A numeric feed search is a capcode lookup, not a full-text search.
+    // The FTS index does not include addresses, and pager text need not mention
+    // the capcode it was sent to. Preserve leading zeroes in the exact match.
+    var capcodeQuery = typeof query === 'string' && /^\d{1,32}$/.test(query.trim()) ? query.trim() : '';
 
     // set select commands based on query type
 
@@ -1029,7 +1033,7 @@ router.route('/messageSearch')
     console.time('sql')
     db.select('messages.*', 'capcodes.alias', 'capcodes.agency', 'capcodes.icon', 'capcodes.color', 'capcodes.ignore', db.raw('CASE WHEN NOT capcodes.address = messages.address THEN 1 ELSE 0 END as wildcard'))
       .modify(function (qb) {
-        if (dbtype == 'sqlite3' && query != '') {
+        if (dbtype == 'sqlite3' && query != '' && !capcodeQuery) {
           qb.from('messages_search_index')
             .leftJoin('messages', 'messages.id', '=', 'messages_search_index.rowid')
         } else {
@@ -1044,7 +1048,9 @@ router.route('/messageSearch')
         } else {
           qb.leftJoin('capcodes', 'capcodes.id', '=', 'messages.alias_id');
         }
-        if (dbtype == 'sqlite3' && query != '') {
+        if (capcodeQuery) {
+          qb.where('messages.address', capcodeQuery);
+        } else if (dbtype == 'sqlite3' && query != '') {
           qb.whereRaw('messages_search_index MATCH ?', query)
         } else if (dbtype == 'mysql' && query != '') {
           //This wraps the search query in quotes so MySQL searches for the complete term rather than individual words.

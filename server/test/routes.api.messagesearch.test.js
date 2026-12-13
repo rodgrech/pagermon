@@ -32,6 +32,16 @@ beforeEach(() => db.migrate.rollback().then(() => db.migrate.latest().then(() =>
 afterEach(() => db.migrate.rollback().then(() => passportStub.logout()));
 
 describe('GET /api/messageSearch', () => {
+        it('returns every message addressed to an exact capcode even when its text omits the code', async () => {
+                await db('messages').insert({
+                        address: '1234567', message: 'Dispatch without a capcode in the text',
+                        source: 'Client 1', timestamp: '1529499000'
+                });
+                const res = await chai.request(server).get('/api/messageSearch?q=1234567');
+                res.status.should.eql(200);
+                res.body.messages.should.have.length(3);
+                res.body.messages.forEach(message => message.address.should.eql('1234567'));
+        });
         it('should return resut for existing term', done => {
                 chai.request(server)
                         .get('/api/messageSearch?q=test')
